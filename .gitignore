@@ -1,0 +1,16 @@
+**/target/
+.build/
+.env
+.env.*
+!.env.example
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store
+*.pem
+*.key
+infrastructure/terraform/**/.terraform/
+*.tfstate*
+*.tfvars
+!*.tfvars.example

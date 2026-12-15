@@ -1,0 +1,192 @@
+# PayFlow
+
+PayFlow is a Java 21 platform for studying reliable distributed payment processing.
+All money is simulated. It does not accept card information or connect to real payment rails.
+
+**Current stage: Phase 1 — repository and service foundation.** Account and Ledger
+start independently, migrate separate PostgreSQL databases, expose health probes,
+and reject every other HTTP route. Registration, balances, transfers, JWTs, Kafka,
+Redis, and notifications are planned features, not implemented guarantees.
+
+## Run locally
+
+Prerequisites: JDK 21, Docker with Compose v2, Bash, and OpenSSL. Maven is provided
+by the checksum-pinned wrapper. The first build requires internet access to download
+dependencies and container images. No paid services are needed.
+
+On macOS, select Java 21 if necessary:
+
+```bash
+export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+```
+
+From the repository root:
+
+```bash
+./scripts/setup-local-env.sh
+docker compose --env-file .env -f infrastructure/compose/compose.yml up -d --wait
+./mvnw verify
+```
+
+The setup script generates distinct local passwords in a private, ignored `.env`;
+it never overwrites an existing file. Alternatively, copy `.env.example` to `.env`
+and fill every password. Compose refuses empty credentials. Do not commit `.env`.
+
+In one terminal, start Account:
+
+```bash
+set -a
+. ./.env
+set +a
+SPRING_PROFILES_ACTIVE=local ./mvnw -pl services/account-service spring-boot:run
+```
+
+In another terminal, start Ledger:
+
+```bash
+set -a
+. ./.env
+set +a
+SPRING_PROFILES_ACTIVE=local ./mvnw -pl services/ledger-service spring-boot:run
+```
+
+The local profile binds HTTP to loopback. PostgreSQL is also published on loopback.
+
+```bash
+curl --fail http://localhost:8081/actuator/health/readiness
+curl --fail http://localhost:8083/actuator/health/readiness
+```
+
+Both return `{"status":"UP"}` when ready. Stop applications with Ctrl-C. Stop the
+database with the following command; the data volume is retained:
+
+```bash
+docker compose --env-file .env -f infrastructure/compose/compose.yml down
+```
+
+For standalone deployment, `./mvnw verify` produces executable jars under each
+service's `target/`. Set the required environment variables and use `java -jar`.
+Container images for applications are scheduled for Phase 11.
+
+## Current service boundaries
+
+| Service | HTTP port | Database | Runtime schema |
+| --- | --- | --- | --- |
+| Account | 8081 | `payflow_account` | `account` |
+| Ledger | 8083 | `payflow_ledger` | `ledger` |
+
+Each database has a migration owner and a restricted runtime role. Runtime roles
+cannot create tables, access Flyway history, or connect to the other service's
+database. V1 creates only an owned schema and its usage grant; domain tables
+arrive in later approved phases. Hibernate validates schemas and never creates them.
+
+Flyway currently runs at application startup using separate migration credentials.
+The JVM therefore still has migration credentials; a restricted connection pool
+does not make the entire process least privileged. A separate deployment migration
+step is planned before production deployment.
+
+## Target architecture
+
+This diagram describes the approved destination, not the current deployment.
+
+```mermaid
+flowchart TB
+    Client[Client / future ResolveAI] --> Gateway[API Gateway]
+    Gateway --> Account[Account Service]
+    Gateway --> Payment[Payment Service]
+    Gateway -->|Authorized financial reads| Ledger[Ledger Service]
+    Account -->|Provision financial account| Ledger
+    Payment -->|Idempotent financial command| Ledger
+    Account --> ADB[(Account DB)]
+    Payment --> PDB[(Payment DB)]
+    Ledger --> LDB[(Ledger DB)]
+    Account -->|Outbox| Kafka[Kafka]
+    Payment -->|Outbox| Kafka
+    Ledger -->|Outbox| Kafka
+    Kafka -->|Financial outcomes| Payment
+    Kafka --> Notification[Notification Service]
+    Notification --> NDB[(Notification DB)]
+    Notification --> Simulator[Local delivery simulators]
+    Gateway --> Redis[(Rate limits / nonfinancial cache)]
+```
+
+Ledger will own immutable journals and transactionally maintained balance
+projections. Both sides of a transfer will commit in one PostgreSQL transaction.
+Payment will own durable intents and recovery, and will treat a timeout as an
+unknown outcome. Kafka will distribute committed facts with at-least-once
+delivery; Redis will never authorize spending.
+
+The initial financial scope is CAD integer cents, no FX, fees, overdrafts, or card
+data. See the [architecture and financial model](docs/architecture/system-design.md)
+for planned schemas, state machines, API contracts, refund policy, and failure handling.
+
+## Build and tests
+
+```bash
+./mvnw test                         # Security slice tests; no Docker required
+./mvnw verify                       # Includes real PostgreSQL integration tests
+./mvnw -pl services/ledger-service -am verify
+```
+
+`*Test` runs through Surefire; `*IT` runs through Failsafe. `verify` fails if Docker
+is unavailable; integration tests are never silently skipped. Each integration
+test class starts a disposable PostgreSQL instance using the same initialization
+script as Compose. It does not use or alter the Compose database.
+
+Current checks cover public health probes, blocked routes and writes, Flyway
+validation and migration reruns, runtime credentials, schema ownership,
+DDL restrictions, migration-history restrictions, and cross-service database denial.
+Future financial tests will exercise invariants under concurrent requests and
+failure injection. No payment correctness or performance results are claimed yet.
+
+See [local operations and troubleshooting](docs/runbooks/local-development.md),
+[dependency choices](docs/architecture/dependencies.md), and
+[Phase 1 validation](docs/phases/phase-1.md).
+
+## Configuration and security
+
+Outside the local profile, each service requires its own `${SERVICE}_DB_URL`,
+`${SERVICE}_DB_USERNAME`, `${SERVICE}_DB_PASSWORD`, `${SERVICE}_DB_MIGRATION_USERNAME`,
+and `${SERVICE}_DB_MIGRATION_PASSWORD`, where `SERVICE` is `ACCOUNT` or `LEDGER`.
+There are no default passwords or automatic fallback to an embedded database.
+
+Only `GET /actuator/health`, `/actuator/health/liveness`, and
+`/actuator/health/readiness` are public. Health responses hide component details.
+Readiness includes database availability; liveness intentionally does not. Other
+routes return 403, including login and sensitive Actuator paths. There is no
+generated development user. Authentication and business authorization arrive in
+Phase 2; the current security policy is a deliberately closed skeleton.
+
+JSON ECS logs and graceful shutdown are enabled. Prometheus dashboards,
+OpenTelemetry tracing, HTTP/Kafka correlation propagation, and alert rules are
+scheduled for later phases. Logs must never contain passwords, tokens, or request
+payloads containing sensitive information.
+
+## Repository
+
+```text
+services/                 Independent Account and Ledger Maven modules
+infrastructure/compose/   PostgreSQL and database bootstrap
+scripts/                  Local credential setup
+docs/architecture/        Target design and dependency decisions
+docs/adr/                 Architectural decision records
+docs/runbooks/            Local operation and troubleshooting
+docs/phases/              Delivery plan and phase evidence
+docs/benchmarks/          Measurement policy; no invented results
+```
+
+Payment, Gateway, Notification, Kafka, Redis, k6, CI/CD, and Terraform will be added
+when their approved phases need them. There is no shared entity model and no
+service-to-service Java implementation dependency.
+
+## Delivery plan and learning
+
+Follow the [12-phase roadmap](docs/phases/roadmap.md). Every phase ends with tests,
+limitations, an explanation of design trade-offs, and an approval checkpoint.
+No automatic commits, pushes, or paid infrastructure provisioning are performed.
+
+The [ADR index](docs/adr/README.md) records decisions and alternatives. The
+[Phase 1 notes](docs/phases/phase-1.md) include interview questions. Benchmarks
+remain [unmeasured](docs/benchmarks/README.md) until reproducible runs exist.
+
+This is a portfolio system under construction, not a certified financial product.

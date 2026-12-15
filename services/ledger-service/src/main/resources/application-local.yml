@@ -1,0 +1,11 @@
+# Only nonsecret local defaults. Passwords are always required.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/payflow_ledger
+    username: payflow_ledger_app
+  flyway:
+    url: ${spring.datasource.url}
+    user: payflow_ledger_migrator
+
+server:
+  address: 127.0.0.1
