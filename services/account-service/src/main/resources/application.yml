@@ -32,6 +32,15 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
+payflow:
+  jwt:
+    issuer: ${ACCOUNT_JWT_ISSUER:payflow-local}
+    audience: payflow-api
+    private-key: ${ACCOUNT_JWT_PRIVATE_KEY}
+    public-key: ${ACCOUNT_JWT_PUBLIC_KEY}
+    access-minutes: 15
+    refresh-days: 7
+
 server:
   port: ${ACCOUNT_SERVER_PORT:8081}
   shutdown: graceful
