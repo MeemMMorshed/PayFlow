@@ -9,7 +9,11 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
+import com.payflow.ledger.posting.PostingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -17,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -69,11 +75,17 @@ class LedgerServiceIT {
     private Flyway flyway;
 
     @Autowired
+    private PostingService posting;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
     private ObjectMapper objectMapper;
 
     @Test
     void runsAndValidatesMigrationWithoutReapplyingIt() {
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
     }
@@ -135,6 +147,136 @@ class LedgerServiceIT {
                 assertThat(response.headers().firstValue("set-cookie")).isEmpty();
             }
         }
+    }
+
+    @Test
+    void fundingAndTransferCreateBalancedImmutableJournals() {
+        UUID alice = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+        UUID aliceAccount = UUID.randomUUID();
+        UUID bobAccount = UUID.randomUUID();
+        posting.provisionInactive(aliceAccount, alice);
+        posting.provisionInactive(bobAccount, bob);
+        posting.provisionInactive(aliceAccount, alice);
+        posting.activate(aliceAccount);
+        posting.activate(bobAccount);
+
+        UUID fundingId = UUID.randomUUID();
+        var funding = posting.fund(fundingId, alice, aliceAccount, 1_000);
+        assertThat(funding.status()).isEqualTo("SUCCEEDED");
+        assertThat(posting.fund(fundingId, alice, aliceAccount, 1_000)).isEqualTo(funding);
+        assertThatThrownBy(() -> posting.fund(fundingId, alice, aliceAccount, 900))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("different payload");
+
+        var transfer = posting.transfer(UUID.randomUUID(), alice, aliceAccount, bobAccount, 700);
+        assertThat(transfer.status()).isEqualTo("SUCCEEDED");
+        assertThat(balance(aliceAccount)).isEqualTo(300);
+        assertThat(balance(bobAccount)).isEqualTo(700);
+        assertThat(balance(PostingService.CLEARING_ACCOUNT)).isGreaterThanOrEqualTo(1_000);
+        for (UUID journal : new UUID[] {funding.journalId(), transfer.journalId()}) {
+            assertThat(jdbc.queryForObject("""
+                    select sum(case when side = 'DEBIT' then amount_minor else -amount_minor end)
+                    from ledger.entries where journal_id = ?
+                    """, Long.class, journal)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from ledger.entries where journal_id = ?",
+                    Integer.class, journal)).isEqualTo(2);
+            assertThatThrownBy(() -> jdbc.update("""
+                    insert into ledger.entries(id, journal_id, account_id, side, amount_minor)
+                    values (?, ?, ?, 'DEBIT', 1)
+                    """, UUID.randomUUID(), journal, aliceAccount)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        }
+        assertThatThrownBy(() -> jdbc.update("delete from ledger.entries where journal_id = ?", transfer.journalId()))
+                .hasRootCauseInstanceOf(SQLException.class)
+                .satisfies(error -> assertThat(((SQLException) error.getCause()).getSQLState()).isEqualTo("42501"));
+    }
+
+    @Test
+    void databaseRejectsUnbalancedJournalAtCommit() {
+        UUID owner = UUID.randomUUID();
+        UUID customer = UUID.randomUUID();
+        posting.provisionInactive(customer, owner);
+        UUID operation = UUID.randomUUID();
+        UUID journal = UUID.randomUUID();
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+            jdbc.update("""
+                    insert into ledger.operation_results(operation_id, request_fingerprint, operation_type, status)
+                    values (?, ?, 'TRANSFER', 'PENDING')
+                    """, operation, "0".repeat(64));
+            jdbc.update("""
+                    insert into ledger.journals(id, operation_id, currency, journal_type, status)
+                    values (?, ?, 'CAD', 'TRANSFER', 'DRAFT')
+                    """, journal, operation);
+            jdbc.update("""
+                    insert into ledger.entries(id, journal_id, account_id, side, amount_minor)
+                    values (?, ?, ?, 'DEBIT', 10)
+                    """, UUID.randomUUID(), journal, customer);
+            jdbc.update("update ledger.journals set status = 'POSTED' where id = ?", journal);
+        })).hasRootCauseInstanceOf(SQLException.class);
+        assertThat(jdbc.queryForObject("select count(*) from ledger.journals where id = ?",
+                Integer.class, journal)).isZero();
+    }
+
+    @Test
+    void insufficientFundsAreDurableAndCannotBecomeSuccessfulOnReplay() {
+        UUID owner = UUID.randomUUID();
+        UUID source = UUID.randomUUID();
+        UUID recipient = UUID.randomUUID();
+        posting.provisionInactive(source, owner);
+        posting.provisionInactive(recipient, UUID.randomUUID());
+        posting.activate(source);
+        posting.activate(recipient);
+        UUID operation = UUID.randomUUID();
+        var rejected = posting.transfer(operation, owner, source, recipient, 500);
+        assertThat(rejected.status()).isEqualTo("REJECTED");
+        assertThat(rejected.code()).isEqualTo("INSUFFICIENT_FUNDS");
+        assertThat(rejected.journalId()).isNull();
+        posting.fund(UUID.randomUUID(), owner, source, 1_000);
+        assertThat(posting.transfer(operation, owner, source, recipient, 500)).isEqualTo(rejected);
+        assertThat(balance(source)).isEqualTo(1_000);
+        assertThat(balance(recipient)).isZero();
+    }
+
+    @Test
+    void concurrentDebitsCannotOverdrawSource() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID source = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+        UUID carol = UUID.randomUUID();
+        posting.provisionInactive(source, owner);
+        posting.provisionInactive(bob, UUID.randomUUID());
+        posting.provisionInactive(carol, UUID.randomUUID());
+        posting.activate(source);
+        posting.activate(bob);
+        posting.activate(carol);
+        posting.fund(UUID.randomUUID(), owner, source, 1_000);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<PostingService.Result> toBob = () -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new AssertionError("start latch timeout");
+                return posting.transfer(UUID.randomUUID(), owner, source, bob, 700);
+            };
+            java.util.concurrent.Callable<PostingService.Result> toCarol = () -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new AssertionError("start latch timeout");
+                return posting.transfer(UUID.randomUUID(), owner, source, carol, 700);
+            };
+            var first = executor.submit(toBob);
+            var second = executor.submit(toCarol);
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(java.util.List.of(first.get().status(), second.get().status()))
+                    .containsExactlyInAnyOrder("SUCCEEDED", "REJECTED");
+        }
+        assertThat(balance(source)).isEqualTo(300);
+        assertThat(balance(bob) + balance(carol)).isEqualTo(700);
+    }
+
+    private long balance(UUID account) {
+        return jdbc.queryForObject("select amount_minor from ledger.balances where account_id = ?",
+                Long.class, account);
     }
 
     private static String databaseUrl(String database) {
