@@ -60,9 +60,10 @@ directory. PostgreSQL executes it only on an empty data volume. The script creat
 two databases, two migration owners, and two runtime roles. It revokes public
 database access and public schema access before either application starts.
 
-Flyway runs V1 through the migration owner, creates the owned application schema,
-and grants runtime schema usage. No domain tables or seed financial data exist.
-Future migrations must explicitly grant required table privileges. Never grant
+Flyway runs migrations through the migration owner. V1 creates the owned schema;
+Account V2 creates identity and pending account metadata tables. Ledger has no
+domain tables or seed financial data yet. Future migrations must explicitly grant
+required table privileges. Never grant
 runtime access to Flyway history or schema ownership.
 
 The local profile supplies host, database, and role defaults. Passwords always
@@ -80,8 +81,10 @@ add a new migration instead.
 
 `/actuator/health/liveness` reports application liveness without database coupling.
 `/actuator/health/readiness` includes database availability. Health details are
-hidden. All other HTTP paths are denied in Phase 1. This includes `/actuator/env`,
-`/actuator/configprops`, `/login`, and future `/api/v1` routes.
+hidden. Account registration, login, and refresh are public POST routes. Account
+metadata routes require a bearer token; other routes, including sensitive Actuator
+paths, remain closed. Rerun `scripts/setup-local-env.sh` after an older Phase 1
+setup to add the local RSA keypair without changing database passwords.
 
 Logs are JSON ECS on stdout. Ctrl-C triggers graceful HTTP shutdown. The pool has
 a bounded connection acquisition timeout; later service calls will receive their

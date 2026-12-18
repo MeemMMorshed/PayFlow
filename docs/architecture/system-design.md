@@ -1,6 +1,7 @@
 # Approved target architecture
 
-Status: approved design; only the Phase 1 foundation is implemented.
+Status: approved design. Account identity and pending metadata are implemented;
+Ledger financial functions and the other services remain planned.
 
 ## Ownership and deployment boundaries
 
@@ -51,7 +52,8 @@ commit-time constraints support, rather than replace, application validation.
 
 ## Planned schema
 
-These are logical shapes, not Phase 1 migrations. Each domain phase finalizes
+These are logical shapes. Account identity and account metadata tables are now
+implemented in V2; the other domains remain planned. Each domain phase finalizes
 its indexes and constraints alongside executable tests.
 
 | Database | Tables |
@@ -172,7 +174,8 @@ Poisoned outbox rows remain visible and alertable rather than being discarded.
 
 ## Proposed API contracts and ResolveAI
 
-Business APIs are versioned under `/api/v1`; none are implemented in Phase 1.
+Business APIs are versioned under `/api/v1`. Authentication and owner-scoped account
+metadata are implemented; financial routes remain planned.
 
 | Area | Routes |
 | --- | --- |

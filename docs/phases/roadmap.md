@@ -1,6 +1,7 @@
 # Implementation roadmap
 
-Only Phase 1 is authorized so far. Every later phase requires explicit approval.
+The user authorized continued development and incremental commits after Phase 1.
+The roadmap remains sequential so each feature has a reviewable, tested boundary.
 Each phase explains objective, approach, files, and trade-offs; implements the
 approved scope; runs appropriate tests; fixes failures; records limitations and
 interview questions; then stops at the next approval boundary.
