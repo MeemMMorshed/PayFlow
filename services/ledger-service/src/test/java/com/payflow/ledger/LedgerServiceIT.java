@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.payflow.ledger.posting.PostingService;
+import com.payflow.ledger.posting.ReconciliationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -76,6 +77,9 @@ class LedgerServiceIT {
 
     @Autowired
     private PostingService posting;
+
+    @Autowired
+    private ReconciliationService reconciliation;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -272,6 +276,24 @@ class LedgerServiceIT {
         }
         assertThat(balance(source)).isEqualTo(300);
         assertThat(balance(bob) + balance(carol)).isEqualTo(700);
+    }
+
+    @Test
+    void reconciliationDetectsProjectionDriftWithoutChangingEntries() {
+        UUID owner = UUID.randomUUID();
+        UUID account = UUID.randomUUID();
+        posting.provisionInactive(account, owner);
+        posting.activate(account);
+        posting.fund(UUID.randomUUID(), owner, account, 400);
+        assertThat(reconciliation.balanceDifferences()).isEmpty();
+        jdbc.update("update ledger.balances set amount_minor = amount_minor + 1 where account_id = ?", account);
+        try {
+            assertThat(reconciliation.balanceDifferences()).contains(
+                    new ReconciliationService.Finding(account, 401, java.math.BigDecimal.valueOf(400)));
+        } finally {
+            jdbc.update("update ledger.balances set amount_minor = amount_minor - 1 where account_id = ?", account);
+        }
+        assertThat(reconciliation.balanceDifferences()).isEmpty();
     }
 
     private long balance(UUID account) {
