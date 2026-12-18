@@ -1,8 +1,8 @@
 # Approved target architecture
 
 Status: approved design. Account identity and pending metadata are implemented.
-Ledger can post balanced simulated funding and transfers internally; public
-financial APIs, Payment Service, and the other services remain planned.
+Ledger can post balanced simulated funding and transfers internally and serves
+owner-scoped financial reads; Payment Service and the other services remain planned.
 
 ## Ownership and deployment boundaries
 

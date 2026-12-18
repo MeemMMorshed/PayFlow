@@ -1,8 +1,8 @@
 # Phase 3 progress: Ledger financial core
 
-Status: internal Ledger capability implemented on 2026-12-18. Phase 3 is not
-complete. Payment Service, account provisioning across services, authenticated
-financial endpoints, and recovery from unknown remote outcomes are still required.
+Status: Ledger core and owner-scoped reads implemented on 2026-12-18. Phase 3 is
+not complete. Payment Service, account provisioning across services, financial
+write endpoints, and recovery from unknown remote outcomes are still required.
 
 Ledger V2 creates customer and clearing accounts, materialized balances, durable
 operation results, journals, and entries. The migration creates a simulated CAD
@@ -28,17 +28,26 @@ trigger blocks additions after posting; the runtime role cannot update or delete
 entries. The financial projection can be recomputed from entries. An internal
 reconciliation query reports mismatches without changing financial evidence.
 
+Ledger validates Account Service RSA access tokens and exposes balance, transaction
+history, and journal evidence reads. Each query limits data to the signed-in owner;
+an unknown or foreign account returns 404. Journal evidence contains only one
+entry owned by the caller, avoiding disclosure of another account ID. The current
+history endpoint has a bounded limit but no cursor yet. The read API cannot make
+Account Service's `PENDING_LEDGER` metadata spendable.
+
 Real PostgreSQL tests cover funding, balanced and immutable journals, request
 replay and payload conflict, insufficient funds, concurrent debits, commit-time
 rejection of an unbalanced journal, and detection of a deliberately corrupted
 balance projection. These tests do not establish cross-service correctness.
+An HTTP integration test checks signed token acceptance, missing tokens, owner
+isolation for balance and evidence reads, transaction history, and limit validation.
 
 The main trade-off is contention on shared account rows. Simulated funding also
 locks one clearing account, so funding throughput will serialize there. Measure
 this before optimizing. The posting service uses explicit JDBC SQL so its locks
 and transaction boundaries are visible; the cost is manual SQL maintenance.
 
-Before exposing financial endpoints, Phase 3 still needs authenticated service
+Before exposing financial writes, Phase 3 still needs authenticated service
 identities, customer account provisioning, durable Payment intent state, stable
 remote operation IDs, unknown-outcome recovery, and end-to-end tests. A caller
 must not infer payment failure from a network timeout.

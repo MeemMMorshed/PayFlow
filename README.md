@@ -8,8 +8,9 @@ Account and Ledger start independently and migrate separate PostgreSQL databases
 Account registration, login, refresh, logout, and owner-scoped metadata endpoints
 are implemented. New accounts remain `PENDING_LEDGER`. Ledger can post simulated
 funding and transfers through its internal service, with journal and concurrency
-tests. Public financial APIs, Payment Service, Kafka, Redis, and notifications are
-still planned.
+tests. Owner-scoped Ledger balance, history, and journal evidence reads are
+available. Payment Service, public financial writes, Kafka, Redis, and
+notifications are still planned.
 
 ## Run locally
 
@@ -173,6 +174,13 @@ The Account API currently provides `POST /api/v1/auth/register`, `/login`,
 `/api/v1/accounts/{id}`. Access tokens expire after 15 minutes. Refresh tokens
 are random, stored only as hashes, rotate on use, and expire after seven days.
 Account creation returns `PENDING_LEDGER` until financial provisioning exists.
+
+Ledger validates the same public RSA key, issuer, audience, and CUSTOMER role
+before serving `GET /api/v1/accounts/{id}/balance`,
+`/api/v1/accounts/{id}/transactions`, and `/api/v1/ledger/journals/{id}`.
+Every read filters by the signed-in owner. Journal evidence exposes only the
+caller's entry, without another user's account ID. These reads become useful to
+normal users after cross-service account provisioning is implemented.
 
 JSON ECS logs and graceful shutdown are enabled. Prometheus dashboards,
 OpenTelemetry tracing, HTTP/Kafka correlation propagation, and alert rules are
