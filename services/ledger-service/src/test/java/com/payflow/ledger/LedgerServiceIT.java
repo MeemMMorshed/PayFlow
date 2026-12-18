@@ -5,16 +5,27 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.Base64;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.payflow.ledger.posting.PostingService;
 import com.payflow.ledger.posting.ReconciliationService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.JWKSet;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -40,6 +51,7 @@ class LedgerServiceIT {
 
     private static final String APP_PASSWORD = UUID.randomUUID().toString();
     private static final String MIGRATION_PASSWORD = UUID.randomUUID().toString();
+    private static final KeyPair JWT_KEYS = createKeys();
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES =
@@ -64,6 +76,9 @@ class LedgerServiceIT {
         properties.add("spring.flyway.url", () -> databaseUrl("payflow_ledger"));
         properties.add("spring.flyway.user", () -> "payflow_ledger_migrator");
         properties.add("spring.flyway.password", () -> MIGRATION_PASSWORD);
+        properties.add("payflow.jwt.public-key", () -> Base64.getEncoder()
+                .encodeToString(JWT_KEYS.getPublic().getEncoded()));
+        properties.add("spring.datasource.hikari.connection-timeout", () -> "15000");
     }
 
     @LocalServerPort
@@ -71,6 +86,9 @@ class LedgerServiceIT {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private ObjectMapper json;
 
     @Autowired
     private Flyway flyway;
@@ -294,6 +312,73 @@ class LedgerServiceIT {
             jdbc.update("update ledger.balances set amount_minor = amount_minor - 1 where account_id = ?", account);
         }
         assertThat(reconciliation.balanceDifferences()).isEmpty();
+    }
+
+    @Test
+    void authenticatedReadsExposeOnlyOwnedBalancesAndEntries() throws Exception {
+        UUID alice = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+        UUID aliceAccount = UUID.randomUUID();
+        UUID bobAccount = UUID.randomUUID();
+        posting.provisionInactive(aliceAccount, alice);
+        posting.provisionInactive(bobAccount, bob);
+        posting.activate(aliceAccount);
+        posting.activate(bobAccount);
+        posting.fund(UUID.randomUUID(), alice, aliceAccount, 1_000);
+        UUID journal = posting.transfer(UUID.randomUUID(), alice, aliceAccount, bobAccount, 250).journalId();
+        try (var client = HttpClient.newHttpClient()) {
+            String aliceJwt = token(alice);
+            String bobJwt = token(bob);
+            assertThat(read(client, "/api/v1/accounts/" + aliceAccount + "/balance", null).statusCode()).isEqualTo(401);
+            var own = read(client, "/api/v1/accounts/" + aliceAccount + "/balance", aliceJwt);
+            assertThat(own.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(own.body()).path("amountMinor").asLong()).isEqualTo(750);
+            assertThat(read(client, "/api/v1/accounts/" + aliceAccount + "/balance", bobJwt)
+                    .statusCode()).isEqualTo(404);
+            var history = read(client, "/api/v1/accounts/" + aliceAccount + "/transactions", aliceJwt);
+            assertThat(history.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(history.body()).size()).isEqualTo(2);
+            var aliceEvidence = read(client, "/api/v1/ledger/journals/" + journal, aliceJwt);
+            assertThat(aliceEvidence.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(aliceEvidence.body()).path("side").asText()).isEqualTo("DEBIT");
+            var bobEvidence = read(client, "/api/v1/ledger/journals/" + journal, bobJwt);
+            assertThat(bobEvidence.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(bobEvidence.body()).path("side").asText()).isEqualTo("CREDIT");
+            assertThat(read(client, "/api/v1/ledger/journals/" + journal, token(UUID.randomUUID()))
+                    .statusCode()).isEqualTo(404);
+            assertThat(read(client, "/api/v1/accounts/" + aliceAccount + "/transactions?limit=101", aliceJwt)
+                    .statusCode()).isEqualTo(400);
+        }
+    }
+
+    private HttpResponse<String> read(HttpClient client, String path, String bearer) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(Duration.ofSeconds(5)).GET();
+        if (bearer != null) builder.header("Authorization", "Bearer " + bearer);
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String token(UUID userId) {
+        var publicKey = (java.security.interfaces.RSAPublicKey) JWT_KEYS.getPublic();
+        var privateKey = (java.security.interfaces.RSAPrivateKey) JWT_KEYS.getPrivate();
+        var jwk = new RSAKey.Builder(publicKey).privateKey(privateKey).build();
+        var encoder = new NimbusJwtEncoder((selector, context) -> selector.select(new JWKSet(jwk)));
+        var now = java.time.Instant.now();
+        var claims = JwtClaimsSet.builder().issuer("payflow-local").audience(java.util.List.of("payflow-api"))
+                .subject(userId.toString()).issuedAt(now).expiresAt(now.plusSeconds(300))
+                .claim("roles", java.util.List.of("CUSTOMER")).build();
+        return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(SignatureAlgorithm.RS256).build(), claims))
+                .getTokenValue();
+    }
+
+    private static KeyPair createKeys() {
+        try {
+            var generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            return generator.generateKeyPair();
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     private long balance(UUID account) {
