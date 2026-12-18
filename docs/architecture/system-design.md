@@ -1,7 +1,8 @@
 # Approved target architecture
 
-Status: approved design. Account identity and pending metadata are implemented;
-Ledger financial functions and the other services remain planned.
+Status: approved design. Account identity and pending metadata are implemented.
+Ledger can post balanced simulated funding and transfers internally; public
+financial APIs, Payment Service, and the other services remain planned.
 
 ## Ownership and deployment boundaries
 
@@ -53,7 +54,7 @@ commit-time constraints support, rather than replace, application validation.
 ## Planned schema
 
 These are logical shapes. Account identity and account metadata tables are now
-implemented in V2; the other domains remain planned. Each domain phase finalizes
+implemented in V2. Ledger core tables are also implemented in V2. Other domains remain planned. Each domain phase finalizes
 its indexes and constraints alongside executable tests.
 
 | Database | Tables |

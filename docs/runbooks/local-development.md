@@ -61,8 +61,9 @@ two databases, two migration owners, and two runtime roles. It revokes public
 database access and public schema access before either application starts.
 
 Flyway runs migrations through the migration owner. V1 creates the owned schema;
-Account V2 creates identity and pending account metadata tables. Ledger has no
-domain tables or seed financial data yet. Future migrations must explicitly grant
+Account V2 creates identity and pending account metadata tables. Ledger V2 creates
+financial posting tables and a simulated clearing account, but no customer accounts
+or money. Future migrations must explicitly grant
 required table privileges. Never grant
 runtime access to Flyway history or schema ownership.
 

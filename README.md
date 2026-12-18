@@ -3,11 +3,13 @@
 PayFlow is a Java 21 platform for studying reliable distributed payment processing.
 All money is simulated. It does not accept card information or connect to real payment rails.
 
-**Current stage: account identity and metadata are under active development.**
+**Current stage: identity is available and Ledger's financial core is internal.**
 Account and Ledger start independently and migrate separate PostgreSQL databases.
 Account registration, login, refresh, logout, and owner-scoped metadata endpoints
-are implemented. New accounts remain `PENDING_LEDGER`; balances, transfers, Kafka,
-Redis, and notifications are planned features, not implemented guarantees.
+are implemented. New accounts remain `PENDING_LEDGER`. Ledger can post simulated
+funding and transfers through its internal service, with journal and concurrency
+tests. Public financial APIs, Payment Service, Kafka, Redis, and notifications are
+still planned.
 
 ## Run locally
 
@@ -79,8 +81,8 @@ Container images for applications are scheduled for Phase 11.
 Each database has a migration owner and a restricted runtime role. Runtime roles
 cannot create tables, access Flyway history, or connect to the other service's
 database. Account V2 adds users, roles, refresh sessions, and pending account
-metadata. Ledger still has only its V1 schema. Hibernate validates schemas and
-never creates them.
+metadata. Ledger V2 adds financial accounts, balances, operation outcomes, journals,
+and entries. Hibernate validates schemas and never creates them.
 
 Flyway currently runs at application startup using separate migration credentials.
 The JVM therefore still has migration credentials; a restricted connection pool
@@ -112,8 +114,9 @@ flowchart TB
     Gateway --> Redis[(Rate limits / nonfinancial cache)]
 ```
 
-Ledger will own immutable journals and transactionally maintained balance
-projections. Both sides of a transfer will commit in one PostgreSQL transaction.
+Ledger owns immutable journals and transactionally maintained balance projections.
+Its internal posting service commits both sides of a transfer in one PostgreSQL
+transaction. No external caller can use those operations yet.
 Payment will own durable intents and recovery, and will treat a timeout as an
 unknown outcome. Kafka will distribute committed facts with at-least-once
 delivery; Redis will never authorize spending.
@@ -136,16 +139,17 @@ test class starts a disposable PostgreSQL instance using the same initialization
 script as Compose. It does not use or alter the Compose database.
 
 Current checks cover health probes, authentication and account ownership, refresh
-rotation under concurrent use, Flyway validation and migration reruns, runtime
-credentials, schema ownership, DDL restrictions, migration-history restrictions,
-and cross-service database denial.
-Future financial tests will exercise invariants under concurrent requests and
-failure injection. No payment correctness or performance results are claimed yet.
+rotation under concurrent use, Flyway validation, restricted database permissions,
+balanced and immutable journals, replayed financial operations, insufficient funds,
+concurrent debits, and projection reconciliation. Cross-service recovery and
+failure-injection tests remain future work. No public payment API or performance
+results are claimed yet.
 
 See [local operations and troubleshooting](docs/runbooks/local-development.md),
 [dependency choices](docs/architecture/dependencies.md), and
-[Phase 1 validation](docs/phases/phase-1.md), and
-[Phase 2 implementation](docs/phases/phase-2.md).
+[Phase 1 validation](docs/phases/phase-1.md),
+[Phase 2 implementation](docs/phases/phase-2.md), and
+[financial core progress](docs/phases/phase-3-progress.md).
 
 ## Configuration and security
 
