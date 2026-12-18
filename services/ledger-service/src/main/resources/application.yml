@@ -32,6 +32,12 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
+payflow:
+  jwt:
+    issuer: ${ACCOUNT_JWT_ISSUER:payflow-local}
+    audience: payflow-api
+    public-key: ${ACCOUNT_JWT_PUBLIC_KEY}
+
 server:
   port: ${LEDGER_SERVER_PORT:8083}
   shutdown: graceful
